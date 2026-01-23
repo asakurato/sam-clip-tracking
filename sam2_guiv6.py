@@ -9,9 +9,12 @@ import shutil
 import tempfile
 import torch
 import re
+<<<<<<< HEAD
 
 
 
+=======
+>>>>>>> parent of 94d5bb5 (added AMD GPU support for faster tracking)
 
 # --- TRY IMPORTING OFFICIAL SAM2 ---
 try:
@@ -430,7 +433,95 @@ class SAM2AegisubApp:
         self.status_var.set("Loading Model... Please wait.")
         threading.Thread(target=self._load_model_thread, daemon=True).start()
 
+<<<<<<< HEAD
 
+=======
+    def _update_device_list(self):
+        """Update the device combobox with available devices."""
+        devices = ["auto"]
+        
+        try:
+            # Check for CUDA/ROCm (both use torch.cuda.is_available())
+            if torch.cuda.is_available():
+                # Detect if it's ROCm (AMD) or CUDA (Nvidia)
+                is_rocm = False
+                try:
+                    if hasattr(torch.version, 'hip') and torch.version.hip is not None:
+                        is_rocm = True
+                except:
+                    pass
+                
+                device_count = torch.cuda.device_count()
+                for i in range(device_count):
+                    try:
+                        device_name = torch.cuda.get_device_name(i)
+                        if is_rocm:
+                            devices.append(f"ROCm:{i} ({device_name})")
+                        else:
+                            devices.append(f"CUDA:{i} ({device_name})")
+                    except:
+                        if is_rocm:
+                            devices.append(f"ROCm:{i} (AMD GPU)")
+                        else:
+                            devices.append(f"CUDA:{i} (Nvidia GPU)")
+        except Exception as e:
+            print(f"Error detecting GPUs: {e}")
+        
+        # Always add CPU option
+        devices.append("CPU")
+        
+        self.cb_device['values'] = devices
+        if self.device_var.get() not in devices:
+            self.device_var.set("auto")
+
+    def show_gpu_help(self):
+        """Show help dialog for GPU installation."""
+        help_text = """GPU Support Information
+
+NVIDIA GPUs (CUDA):
+- Install PyTorch with CUDA support:
+  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+
+AMD GPUs (ROCm):
+- Install PyTorch with ROCm support:
+  pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm5.7
+
+Current Status:
+- CUDA Available: {cuda_available}
+- Device Count: {device_count}
+- PyTorch Version: {torch_version}
+- ROCm Detected: {rocm_detected}
+
+Note: After installing PyTorch with GPU support, restart this application.""".format(
+            cuda_available=torch.cuda.is_available(),
+            device_count=torch.cuda.device_count() if torch.cuda.is_available() else 0,
+            torch_version=torch.__version__,
+            rocm_detected=hasattr(torch.version, 'hip') and torch.version.hip is not None
+        )
+        
+        messagebox.showinfo("GPU Installation Help", help_text)
+
+    def _get_device(self):
+        """Get the selected device string."""
+        device_selection = self.device_var.get()
+        
+        if device_selection == "auto":
+            # Auto-detect: prefer GPU if available
+            if torch.cuda.is_available():
+                return "cuda"
+            else:
+                return "cpu"
+        elif device_selection == "CPU":
+            return "cpu"
+        elif device_selection.startswith("CUDA:") or device_selection.startswith("ROCm:"):
+            # Extract device index
+            device_idx = int(device_selection.split(":")[1].split(" ")[0])
+            # Set the CUDA device
+            torch.cuda.set_device(device_idx)
+            return "cuda"
+        else:
+            return "cpu"
+>>>>>>> parent of 94d5bb5 (added AMD GPU support for faster tracking)
 
     def _load_model_thread(self):
         selection = self.model_var.get()
@@ -442,8 +533,39 @@ class SAM2AegisubApp:
             return
 
         try:
+<<<<<<< HEAD
             print(f"Loading {selection} on CPU...")
             device = torch.device("cpu")
+=======
+            selection = self.model_var.get()
+            config_name, checkpoint_path = self.MODEL_OPTIONS[selection]
+            
+            if not os.path.exists(checkpoint_path):
+                self.status_var.set(f"Missing {checkpoint_path}!")
+                messagebox.showerror("File Missing", f"Could not find checkpoint:\n{checkpoint_path}\n\nPlease download it from SAM2 repo.")
+                return
+
+            device = self._get_device()
+            device_name = self.device_var.get()
+            print(f"Loading {selection} on {device} ({device_name})...")
+            
+            if device == "cuda":
+                try:
+                    torch.autocast(device_type="cuda", dtype=torch.bfloat16).__enter__()
+                    # Only enable TF32 for CUDA (Nvidia), not ROCm
+                    if hasattr(torch.version, 'hip') and torch.version.hip is not None:
+                        # ROCm - don't enable TF32
+                        pass
+                    else:
+                        # CUDA - enable TF32 if supported
+                        if torch.cuda.get_device_properties(0).major >= 8:
+                            torch.backends.cuda.matmul.allow_tf32 = True
+                            torch.backends.cudnn.allow_tf32 = True
+                except Exception as e:
+                    print(f"Warning: Could not enable GPU optimizations: {e}")
+
+            # Reload predictor
+>>>>>>> parent of 94d5bb5 (added AMD GPU support for faster tracking)
             self.predictor = build_sam2_video_predictor(config_name, checkpoint_path, device=device)
             self.is_model_loaded = True
             
