@@ -64,6 +64,13 @@ class SAM2AegisubApp:
         self.use_curves = tk.BooleanVar(value=False)
         self.high_accuracy_mode = tk.BooleanVar(value=False)
         self.clip_type = tk.StringVar(value="clip")  # "clip" or "iclip"
+
+        # Exclusion zones settings
+        self.exclusion_mode = tk.BooleanVar(value=False)  # Whether we're in exclusion mode
+        self.exclusion_zone_mode = tk.StringVar(value="subtract")  # "subtract" or "add_touching"
+        self.exclusion_zone = {'mask': None, 'points': [], 'labels': []}  # Global exclusion zone
+
+
         # Frame extraction always uses high-quality JPEG (95%) for reliability
 
         # Zoom and Pan
@@ -125,7 +132,7 @@ class SAM2AegisubApp:
         self.tool_var = tk.IntVar(value=1)
         ttk.Radiobutton(lbl_tools, text="Positive (Left Click)", variable=self.tool_var, value=1).pack(anchor=tk.W)
         ttk.Radiobutton(lbl_tools, text="Negative (Right Click)", variable=self.tool_var, value=0).pack(anchor=tk.W)
-        
+
         ttk.Separator(lbl_tools, orient='horizontal').pack(fill='x', pady=5)
         
         # Import Manual Clip
@@ -134,6 +141,28 @@ class SAM2AegisubApp:
         
         ttk.Separator(lbl_tools, orient='horizontal').pack(fill='x', pady=5)
         ttk.Button(lbl_tools, text="Clear Current Frame", command=self.reset_current_frame).pack(fill=tk.X, pady=2)
+        ttk.Button(lbl_tools, text="Clear All Tracked Frames", command=self.clear_all_frames).pack(fill=tk.X, pady=2)
+
+        # 2.5. Exclusion Zones
+        lbl_exclusion = ttk.LabelFrame(self.sidebar, text=" Exclusion Zones ")
+        lbl_exclusion.pack(fill=tk.X, padx=5, pady=5)
+
+        # Enable/disable checkbox for exclusion mode
+        ttk.Checkbutton(lbl_exclusion, text="Exclusion Mode", variable=self.exclusion_mode).pack(anchor=tk.W, padx=5, pady=2)
+
+        # Exclusion mode selection
+        mode_frame = ttk.Frame(lbl_exclusion)
+        mode_frame.pack(fill=tk.X, padx=5, pady=2)
+
+        ttk.Label(mode_frame, text="Mode:").pack(side=tk.LEFT)
+        ttk.Radiobutton(mode_frame, text="Subtract", variable=self.exclusion_zone_mode, value="subtract").pack(side=tk.LEFT, padx=5)
+        ttk.Radiobutton(mode_frame, text="Add Intersecting", variable=self.exclusion_zone_mode, value="add_touching").pack(side=tk.LEFT, padx=5)
+
+        # Exclusion zone controls
+        exclusion_frame = ttk.Frame(lbl_exclusion)
+        exclusion_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        ttk.Button(exclusion_frame, text="Clear Exclusion Zone", command=self.clear_current_exclusions).pack(fill=tk.X, pady=2)
 
         # 3. Tracking
         self.lbl_track = ttk.LabelFrame(self.sidebar, text=" Memory Tracking ")
@@ -149,16 +178,35 @@ class SAM2AegisubApp:
         self.btn_fwd.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         
         ttk.Button(self.lbl_track, text="■ Stop Tracking", command=self.stop_tracking).pack(fill=tk.X, pady=5)
+
+        # Single frame tracking controls
+        single_frame = ttk.Frame(self.lbl_track)
+        single_frame.pack(fill=tk.X, pady=2)
+
+        ttk.Button(single_frame, text="⬅ 1 Frame Back", command=self.track_single_frame_back).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        ttk.Button(single_frame, text="1 Frame Forward ➡", command=self.track_single_frame_forward).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         
         # 4. Export
         lbl_exp = ttk.LabelFrame(self.sidebar, text=" Export / Output ")
         lbl_exp.pack(fill=tk.X, padx=5, pady=5)
         
         ttk.Label(lbl_exp, text="Poly Accuracy (0.001=Max Detail):").pack(anchor=tk.W)
-        self.slider_epsilon = ttk.Scale(lbl_exp, from_=0.001, to=10.0, orient=tk.HORIZONTAL, command=self.update_epsilon_lbl)
-        self.slider_epsilon.pack(fill=tk.X, padx=5)
-        self.lbl_epsilon = ttk.Label(lbl_exp, text="2.0")
-        self.lbl_epsilon.pack(anchor=tk.E, padx=5)
+
+        # Accuracy controls frame
+        accuracy_frame = ttk.Frame(lbl_exp)
+        accuracy_frame.pack(fill=tk.X, padx=5, pady=2)
+
+        # Slider
+        self.slider_epsilon = ttk.Scale(accuracy_frame, from_=0.001, to=10.0, orient=tk.HORIZONTAL, command=self.update_epsilon_from_slider)
+        self.slider_epsilon.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        # Text entry for manual input
+        self.epsilon_entry = ttk.Entry(accuracy_frame, width=8, justify="center")
+        self.epsilon_entry.pack(side=tk.RIGHT, padx=(5, 0))
+        self.epsilon_entry.insert(0, "2.000")
+        self.epsilon_entry.bind("<Return>", self.update_epsilon_from_entry)
+        self.epsilon_entry.bind("<FocusOut>", self.update_epsilon_from_entry)
+
         self.slider_epsilon.set(max(0.001, 2.0))  # Ensure initial value is within valid range
         
         ttk.Checkbutton(lbl_exp, text="Use Smooth Curves (\\clip/\\iclip b)", variable=self.use_curves).pack(anchor=tk.W, padx=5, pady=2)
@@ -188,8 +236,9 @@ class SAM2AegisubApp:
         self.canvas = tk.Canvas(self.right_area, bg="black", highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.canvas.bind("<Button-1>", lambda e: self.on_click(e, 1)) # Left Click
-        self.canvas.bind("<Button-3>", lambda e: self.on_click(e, 0)) # Right Click
+        self.canvas.bind("<Button-3>", lambda e: self.on_right_click(e)) # Right Click
         self.canvas.bind("<Configure>", self.render_canvas)
+
 
         # Zoom and pan bindings
         self.canvas.bind("<MouseWheel>", self.on_mouse_wheel)  # Windows
@@ -210,6 +259,16 @@ class SAM2AegisubApp:
         self.lbl_frame = ttk.Label(self.controls, text="0 / 0")
         self.lbl_frame.pack()
 
+        # Frame navigation controls
+        nav_frame = ttk.Frame(self.controls)
+        nav_frame.pack(pady=2)
+
+        self.btn_frame_back = ttk.Button(nav_frame, text="◀ Previous Frame", command=self.frame_back, state="disabled")
+        self.btn_frame_back.pack(side=tk.LEFT, padx=2)
+
+        self.btn_frame_forward = ttk.Button(nav_frame, text="Next Frame ▶", command=self.frame_forward, state="disabled")
+        self.btn_frame_forward.pack(side=tk.LEFT, padx=2)
+
         # Zoom controls
         zoom_frame = ttk.Frame(self.controls)
         zoom_frame.pack(pady=5)
@@ -224,15 +283,35 @@ class SAM2AegisubApp:
         seg_frame.pack(pady=2)
 
         ttk.Button(seg_frame, text="↶ Undo Last Point", command=self.undo_last_point).pack(side=tk.LEFT, padx=2)
+        ttk.Button(seg_frame, text="🔄 Refine Current Frame", command=self.refine_current_frame).pack(side=tk.LEFT, padx=2)
 
     def _bind_shortcuts(self):
         self.root.bind("<Control-v>", lambda e: self.paste_media())
         self.root.bind("<Control-c>", lambda e: self.copy_current_clip())  # Copy whole track clip
         self.root.bind("<Control-i>", lambda e: self.import_clip_mask())
+        # Arrow key navigation
+        self.root.bind("<Left>", lambda e: self.frame_back())
+        self.root.bind("<Right>", lambda e: self.frame_forward())
 
-    def update_epsilon_lbl(self, val):
-        self.epsilon_val = max(0.001, float(val))  # Enforce minimum of 0.001
-        self.lbl_epsilon.config(text=f"{self.epsilon_val:.3f}")
+    def update_epsilon_from_slider(self, val):
+        """Update epsilon value from slider and sync text entry."""
+        self.epsilon_val = max(0.001, min(10.0, float(val)))  # Constrain to slider range
+        self.epsilon_entry.delete(0, tk.END)
+        self.epsilon_entry.insert(0, f"{self.epsilon_val:.3f}")
+
+    def update_epsilon_from_entry(self, event=None):
+        """Update epsilon value from text entry and sync slider."""
+        try:
+            val = float(self.epsilon_entry.get())
+            val = max(0.001, min(10.0, val))  # Constrain to slider range
+            self.epsilon_val = val
+            self.slider_epsilon.set(val)
+            self.epsilon_entry.delete(0, tk.END)
+            self.epsilon_entry.insert(0, f"{val:.3f}")
+        except ValueError:
+            # Invalid input, restore current value
+            self.epsilon_entry.delete(0, tk.END)
+            self.epsilon_entry.insert(0, f"{self.epsilon_val:.3f}")
 
     # --- ZOOM AND PAN METHODS ---
     def on_mouse_wheel(self, event):
@@ -421,6 +500,7 @@ class SAM2AegisubApp:
             messagebox.showwarning("Wait", "Please Load Model first.")
             return
 
+
         self.media_path = path
         ext = os.path.splitext(path)[1].lower()
         image_exts = ['.jpg', '.jpeg', '.png', '.bmp', '.webp']
@@ -464,6 +544,8 @@ class SAM2AegisubApp:
             self.btn_back.state(["disabled"])
             self.btn_fwd.state(["disabled"])
             self.slider.state(["disabled"])
+            self.btn_frame_back.state(["disabled"])
+            self.btn_frame_forward.state(["disabled"])
             
         else:
             self.status_var.set("Extracting video frames...")
@@ -515,6 +597,10 @@ class SAM2AegisubApp:
             self.btn_back.state(["!disabled"])
             self.btn_fwd.state(["!disabled"])
             self.slider.state(["!disabled"])
+            # Enable frame navigation buttons for videos
+            if not self.is_static_image:
+                self.btn_frame_back.state(["!disabled"])
+                self.btn_frame_forward.state(["!disabled"])
 
         self.status_var.set("Initializing Memory Bank...")
 
@@ -534,7 +620,8 @@ class SAM2AegisubApp:
         self.current_frame_idx = idx
         self.slider_var.set(idx)
         self.lbl_frame.config(text=f"{idx} / {self.total_frames}")
-        
+
+
         if self.frame_paths:
             img = cv2.imread(self.frame_paths[idx])
             self.raw_image = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
@@ -542,6 +629,18 @@ class SAM2AegisubApp:
 
     def on_seek(self, val):
         self.seek_to(int(float(val)))
+
+    def frame_back(self):
+        """Navigate to previous frame."""
+        if self.total_frames > 0:
+            current = self.current_frame_idx
+            self.seek_to(max(0, current - 1))
+
+    def frame_forward(self):
+        """Navigate to next frame."""
+        if self.total_frames > 0:
+            current = self.current_frame_idx
+            self.seek_to(min(self.total_frames - 1, current + 1))
 
     def _get_annotation(self, idx):
         if idx not in self.annotations:
@@ -559,27 +658,52 @@ class SAM2AegisubApp:
         total_scale = self.scale_factor * self.zoom_factor
         ix = int(x_no_offset / total_scale)
         iy = int(y_no_offset / total_scale)
-        
+
         ih, iw = self.raw_image.shape[:2]
 
         if 0 <= ix < iw and 0 <= iy < ih:
-            ann = self._get_annotation(self.current_frame_idx)
-            ann['points'].append([ix, iy])
-            ann['labels'].append(label)
-            
-            _, out_obj_ids, out_mask_logits = self.predictor.add_new_points(
-                inference_state=self.inference_state,
-                frame_idx=self.current_frame_idx,
-                obj_id=1,
-                points=np.array(ann['points'], dtype=np.float32),
-                labels=np.array(ann['labels'], dtype=np.int32),
-            )
-            
-            if 1 in out_obj_ids:
-                idx = out_obj_ids.index(1)
-                mask = (out_mask_logits[idx] > 0.0).cpu().numpy().squeeze()
-                ann['mask'] = mask.astype(np.uint8)
-            
+            if self.exclusion_mode.get():
+                # Exclusion mode - create global exclusion zones
+                ann = self._get_exclusion_annotation()
+                ann['points'].append([ix, iy])
+                ann['labels'].append(label)
+
+                _, out_obj_ids, out_mask_logits = self.predictor.add_new_points(
+                    inference_state=self.inference_state,
+                    frame_idx=self.current_frame_idx,
+                    obj_id=2,  # Use different object ID for exclusions
+                    points=np.array(ann['points'], dtype=np.float32),
+                    labels=np.array(ann['labels'], dtype=np.int32),
+                )
+
+                if 2 in out_obj_ids:
+                    idx = out_obj_ids.index(2)
+                    mask = (out_mask_logits[idx] > 0.0).cpu().numpy().squeeze()
+                    ann['mask'] = mask.astype(np.uint8)
+
+                self.status_var.set("Added exclusion zone point")
+            else:
+                # Normal segmentation mode
+                ann = self._get_annotation(self.current_frame_idx)
+                ann['points'].append([ix, iy])
+                ann['labels'].append(label)
+
+                _, out_obj_ids, out_mask_logits = self.predictor.add_new_points(
+                    inference_state=self.inference_state,
+                    frame_idx=self.current_frame_idx,
+                    obj_id=1,
+                    points=np.array(ann['points'], dtype=np.float32),
+                    labels=np.array(ann['labels'], dtype=np.int32),
+                )
+
+                if 1 in out_obj_ids:
+                    idx = out_obj_ids.index(1)
+                    mask = (out_mask_logits[idx] > 0.0).cpu().numpy().squeeze()
+                    mask = mask.astype(np.uint8)
+                    # Apply exclusion zones if they exist
+                    mask = self.apply_exclusion_zones(mask, self.current_frame_idx)
+                    ann['mask'] = mask
+
             self.render_canvas()
 
     def undo_last_point(self):
@@ -587,7 +711,16 @@ class SAM2AegisubApp:
         if not self.inference_state:
             return
 
-        ann = self._get_annotation(self.current_frame_idx)
+        if self.exclusion_mode.get():
+            # Undo global exclusion zone point
+            ann = self._get_exclusion_annotation()
+            obj_id = 2
+            status_msg = "Undid exclusion zone point"
+        else:
+            # Undo normal segmentation point
+            ann = self._get_annotation(self.current_frame_idx)
+            obj_id = 1
+            status_msg = "Undid segmentation point"
 
         # Check if there are points to undo
         if not ann['points']:
@@ -601,10 +734,50 @@ class SAM2AegisubApp:
         if not ann['points']:
             ann['mask'] = None
             self.render_canvas()
+            self.status_var.set(status_msg)
             return
 
         # Re-run segmentation with remaining points
         try:
+            _, out_obj_ids, out_mask_logits = self.predictor.add_new_points(
+                inference_state=self.inference_state,
+                frame_idx=self.current_frame_idx,
+                obj_id=obj_id,
+                points=np.array(ann['points'], dtype=np.float32),
+                labels=np.array(ann['labels'], dtype=np.int32),
+            )
+
+            if obj_id in out_obj_ids:
+                idx = out_obj_ids.index(obj_id)
+                mask = (out_mask_logits[idx] > 0.0).cpu().numpy().squeeze()
+                mask = mask.astype(np.uint8)
+                ann['mask'] = mask
+            else:
+                ann['mask'] = None
+
+        except Exception as e:
+            print(f"Error during undo segmentation: {e}")
+            ann['mask'] = None
+
+        self.render_canvas()
+        self.status_var.set(status_msg)
+
+    def refine_current_frame(self):
+        """Refine the segmentation on the current frame by re-running with existing points."""
+        if not self.inference_state:
+            return
+
+        ann = self._get_annotation(self.current_frame_idx)
+
+        # Check if there are points to refine with
+        if not ann['points']:
+            self.status_var.set("No points to refine with - add points first")
+            return
+
+        try:
+            self.status_var.set("Refining current frame...")
+
+            # Re-run segmentation with existing points
             _, out_obj_ids, out_mask_logits = self.predictor.add_new_points(
                 inference_state=self.inference_state,
                 frame_idx=self.current_frame_idx,
@@ -616,15 +789,101 @@ class SAM2AegisubApp:
             if 1 in out_obj_ids:
                 idx = out_obj_ids.index(1)
                 mask = (out_mask_logits[idx] > 0.0).cpu().numpy().squeeze()
-                ann['mask'] = mask.astype(np.uint8)
+                mask = mask.astype(np.uint8)
+
+                # Apply exclusion zones
+                mask = self.apply_exclusion_zones(mask)
+
+                ann['mask'] = mask
+                self.status_var.set("Frame refined")
             else:
-                ann['mask'] = None
+                self.status_var.set("Refinement failed - try adding more points")
 
         except Exception as e:
-            print(f"Error during undo segmentation: {e}")
-            ann['mask'] = None
+            print(f"Refinement error: {e}")
+            self.status_var.set("Refinement failed")
 
         self.render_canvas()
+
+    def on_right_click(self, event):
+        """Handle right click - add negative point."""
+        self.on_click(event, 0)
+
+
+
+
+
+    # --- EXCLUSION ZONES METHODS ---
+    def _get_exclusion_annotation(self):
+        """Get the global exclusion annotation."""
+        return self.exclusion_zone
+
+    def clear_current_exclusions(self):
+        """Clear the global exclusion zone."""
+        self.exclusion_zone = {'mask': None, 'points': [], 'labels': []}
+        self.render_canvas()
+        self.status_var.set("Cleared exclusion zone")
+
+    def clear_all_exclusions(self):
+        """Clear the global exclusion zone (same as clear_current_exclusions for global zone)."""
+        self.clear_current_exclusions()
+
+    def apply_exclusion_zones(self, mask, frame_idx=None):
+        """
+        Apply global exclusion zone to a mask.
+
+        Args:
+            mask: Binary mask (numpy array)
+
+        Returns:
+            Modified mask with exclusion zones applied
+        """
+        if self.exclusion_zone['mask'] is None:
+            return mask
+
+        mode = self.exclusion_zone_mode.get()
+
+        if mode == "subtract":
+            # Subtract exclusion zones from the main mask
+            modified_mask = mask.copy()
+            modified_mask[self.exclusion_zone['mask'] == 1] = 0
+            return modified_mask
+
+        elif mode == "add_touching":
+            # Add exclusion zone pixels that touch the main mask
+            return self._apply_add_touching(mask)
+
+        return mask
+
+    def _apply_add_touching(self, mask):
+        """
+        Add only the pixels where main mask touches exclusion zone (boundary intersection).
+
+        Args:
+            mask: Binary mask (numpy array)
+
+        Returns:
+            Modified mask with only boundary-touching exclusion pixels added
+        """
+        exclusion_mask = self.exclusion_zone['mask']
+        if exclusion_mask is None:
+            return mask
+
+        # Create a copy of the mask to modify
+        modified_mask = mask.copy()
+
+        # Find pixels where main mask directly intersects with exclusion zone
+        # Dilate the main mask by 1 pixel to find adjacent touching pixels
+        kernel = np.ones((3, 3), np.uint8)
+        dilated_main = cv2.dilate(mask.astype(np.uint8), kernel, iterations=1)
+
+        # Intersecting pixels are where dilated main mask overlaps with exclusion zone
+        intersecting_pixels = (dilated_main == 1) & (exclusion_mask == 1)
+
+        # Add only these intersecting pixels to the main mask
+        modified_mask[intersecting_pixels] = 1
+
+        return modified_mask
 
     # --- MANUAL CLIP IMPORT FEATURE ---
     def parse_ass_clip_to_mask(self, clip_str, width, height):
@@ -675,12 +934,15 @@ class SAM2AegisubApp:
             if mask is None:
                 raise ValueError("Could not parse coordinates.")
             
+            # Apply color avoidance if enabled
+            mask = self.apply_color_avoidance(mask, self.raw_image)
+
             # Save to annotations for display
             ann = self._get_annotation(self.current_frame_idx)
             ann['mask'] = mask
             
             # --- FEED MASK TO SAM2 ---
-            _, out_obj_ids, out_mask_logits = self.predictor.add_new_mask(
+            _, _, _ = self.predictor.add_new_mask(
                 inference_state=self.inference_state,
                 frame_idx=self.current_frame_idx,
                 obj_id=1,
@@ -701,6 +963,12 @@ class SAM2AegisubApp:
             self.annotations[self.current_frame_idx] = {'mask': None, 'points': [], 'labels': []}
         self.render_canvas()
 
+    def clear_all_frames(self):
+        """Clear all masks and points from all frames."""
+        self.annotations.clear()
+        self.render_canvas()
+        self.status_var.set("Cleared all tracked frames")
+
     def start_tracking(self, reverse=False):
         if not self.inference_state or self.is_static_image: return
         self.is_tracking = True
@@ -710,6 +978,56 @@ class SAM2AegisubApp:
 
     def stop_tracking(self):
         self.is_tracking = False
+
+    def track_single_frame_back(self):
+        """Track one frame backward from current position."""
+        if not self.inference_state or self.is_static_image: return
+        if self.current_frame_idx <= 0: return
+
+        target_frame = self.current_frame_idx - 1
+        self._track_single_frame(target_frame, reverse=True)
+
+    def track_single_frame_forward(self):
+        """Track one frame forward from current position."""
+        if not self.inference_state or self.is_static_image: return
+        if self.current_frame_idx >= self.total_frames - 1: return
+
+        target_frame = self.current_frame_idx + 1
+        self._track_single_frame(target_frame, reverse=False)
+
+    def _track_single_frame(self, target_frame, reverse=False):
+        """Track a single frame forward or backward."""
+        try:
+            self.status_var.set(f"Tracking single frame...")
+
+            # Use SAM2's propagate_in_video for single frame
+            for out_frame_idx, out_obj_ids, out_mask_logits in self.predictor.propagate_in_video(
+                self.inference_state,
+                start_frame_idx=self.current_frame_idx,
+                reverse=reverse
+            ):
+                if out_frame_idx == target_frame:  # Only process the target frame
+                    if 1 in out_obj_ids:
+                        idx = out_obj_ids.index(1)
+                        mask_logit = out_mask_logits[idx]
+                        mask = (mask_logit > 0.0).cpu().numpy().squeeze().astype(np.uint8)
+
+                        # Apply exclusion zones
+                        mask = self.apply_exclusion_zones(mask)
+
+                        ann = self._get_annotation(out_frame_idx)
+                        ann['mask'] = mask
+
+
+                    # Jump to the tracked frame
+                    self.seek_to(target_frame)
+                    break
+
+            self.status_var.set("Single frame tracking complete")
+
+        except Exception as e:
+            print(f"Single frame tracking error: {e}")
+            self.status_var.set("Single frame tracking failed")
 
     def _tracking_loop(self, reverse):
         try:
@@ -732,10 +1050,14 @@ class SAM2AegisubApp:
                         idx = out_obj_ids.index(1)
                         mask_logit = out_mask_logits[idx]
                         mask = (mask_logit > 0.0).cpu().numpy().squeeze().astype(np.uint8)
-                        ann = self._get_annotation(out_frame_idx)
-                        ann['mask'] = mask
-                        if out_frame_idx % 2 == 0 or out_frame_idx == start_idx:
-                             self.root.after(1, lambda f=out_frame_idx: self.seek_to(f))
+
+                    # Apply exclusion zones to the tracked result
+                    mask = self.apply_exclusion_zones(mask, out_frame_idx)
+                    ann = self._get_annotation(out_frame_idx)
+                    ann['mask'] = mask
+
+                    if out_frame_idx % 2 == 0 or out_frame_idx == start_idx:
+                         self.root.after(1, lambda f=out_frame_idx: self.seek_to(f))
             except Exception as e:
                 print(f"SAM2 propagation error: {e}")
 
@@ -748,6 +1070,8 @@ class SAM2AegisubApp:
             ann = self.annotations.get(max_tracked_frame)
             if ann and ann.get('mask') is not None:
                 last_tracked_mask = ann['mask']
+            else:
+                last_tracked_mask = None
 
             if last_tracked_mask is not None:
                 # Fill any remaining frames with the last known mask
@@ -761,7 +1085,9 @@ class SAM2AegisubApp:
 
                     # Only fill if no mask exists
                     if ann['mask'] is None:
-                        ann['mask'] = last_tracked_mask.copy()
+                        # Apply exclusion zones to the copied mask for this frame
+                        modified_mask = self.apply_exclusion_zones(last_tracked_mask, frame_idx)
+                        ann['mask'] = modified_mask.copy()
                         print(f"Filled frame {frame_idx} with mask from frame {max_tracked_frame}")
 
                 if frame_idx % 3 == 0:  # Update UI less frequently for manual frames
@@ -773,20 +1099,117 @@ class SAM2AegisubApp:
             print(f"Tracking Error: {e}")
             self.is_tracking = False
 
-    def render_canvas(self, event=None):
+    def render_canvas(self, _=None):
         if self.raw_image is None: return
 
         self.canvas.delete("all")
         display_img = self.raw_image.copy()
         ann = self.annotations.get(self.current_frame_idx)
 
+        # Draw main segmentation mask
         if ann and ann['mask'] is not None:
             mask = ann['mask']
+
+            # Enhanced edge-aware smoothing and refinement
+            # First, detect edges in the original image to guide mask refinement
+            if hasattr(self, 'raw_image') and self.raw_image is not None:
+                # Convert to grayscale for edge detection
+                gray = cv2.cvtColor(self.raw_image, cv2.COLOR_RGB2GRAY)
+
+                # Multi-scale edge detection for better edge finding
+                edges1 = cv2.Canny(gray, 50, 150)  # Standard edges
+                edges2 = cv2.Canny(gray, 30, 100)  # More sensitive edges
+                edges3 = cv2.Canny(gray, 100, 200)  # Less sensitive edges
+
+                # Combine edge detections
+                combined_edges = cv2.bitwise_or(cv2.bitwise_or(edges1, edges2), edges3)
+
+                # Dilate edges slightly to create edge regions
+                edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                edge_regions = cv2.dilate(combined_edges, edge_kernel, iterations=1)
+
+                # Refine mask using detected edges
+                # Expand mask slightly into edge regions where appropriate
+                mask_expanded = cv2.dilate(mask.astype(np.uint8), edge_kernel, iterations=1)
+
+                # Only keep expansions that align with detected edges
+                edge_guided_expansion = cv2.bitwise_and(mask_expanded, edge_regions)
+                refined_mask = cv2.bitwise_or(mask.astype(np.uint8), edge_guided_expansion)
+
+                # Clean up with morphological operations
+                refined_mask = cv2.morphologyEx(refined_mask, cv2.MORPH_CLOSE, edge_kernel, iterations=1)
+                mask = refined_mask
+
+            # Apply smoothing to the refined mask
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+            smoothed_mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, kernel, iterations=2)
+            smoothed_mask = cv2.GaussianBlur(smoothed_mask, (5, 5), 1.5)
+
+            # Create edge mask for anti-aliased border drawing
+            edge_mask = cv2.Canny(smoothed_mask, 50, 150)
+            edge_mask = cv2.dilate(edge_mask, np.ones((2, 2), np.uint8), iterations=1)
+
+            # Create overlay with the smoothed mask
             overlay = np.zeros_like(display_img)
-            overlay[mask == 1] = self.COLOR_MASK
-            display_img = cv2.addWeighted(display_img, 1.0, overlay, 0.5, 0)
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            cv2.drawContours(display_img, contours, -1, self.COLOR_MASK, 3)
+            overlay[smoothed_mask == 1] = self.COLOR_MASK
+
+            # Add anti-aliased border effect
+            border_overlay = np.zeros_like(display_img)
+            border_overlay[edge_mask > 0] = self.COLOR_MASK
+            border_overlay = cv2.GaussianBlur(border_overlay, (3, 3), 0.5)
+
+            # Combine overlays
+            display_img = cv2.addWeighted(display_img, 1.0, overlay, 0.4, 0)
+            display_img = cv2.addWeighted(display_img, 1.0, border_overlay, 0.3, 0)
+
+
+        # Draw exclusion zones - always visible, color depends on mode
+        if self.exclusion_zone['mask'] is not None:
+            mask = self.exclusion_zone['mask']
+
+            # Apply same edge-aware refinement as main segments
+            if hasattr(self, 'raw_image') and self.raw_image is not None:
+                gray = cv2.cvtColor(self.raw_image, cv2.COLOR_RGB2GRAY)
+                edges1 = cv2.Canny(gray, 50, 150)
+                edges2 = cv2.Canny(gray, 30, 100)
+                edges3 = cv2.Canny(gray, 100, 200)
+                combined_edges = cv2.bitwise_or(cv2.bitwise_or(edges1, edges2), edges3)
+                edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                edge_regions = cv2.dilate(combined_edges, edge_kernel, iterations=1)
+
+                mask_expanded = cv2.dilate(mask.astype(np.uint8), edge_kernel, iterations=1)
+                edge_guided_expansion = cv2.bitwise_and(mask_expanded, edge_regions)
+                refined_mask = cv2.bitwise_or(mask.astype(np.uint8), edge_guided_expansion)
+                refined_mask = cv2.morphologyEx(refined_mask, cv2.MORPH_CLOSE, edge_kernel, iterations=1)
+                mask = refined_mask
+
+            # Apply smoothing to the refined mask
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+            smoothed_mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, kernel, iterations=2)
+            smoothed_mask = cv2.GaussianBlur(smoothed_mask, (5, 5), 1.5)
+
+            mode = self.exclusion_zone_mode.get()
+
+            if mode == "subtract":
+                exclusion_color = (255, 100, 100)  # Reddish color for subtract mode
+            else:  # add_touching
+                exclusion_color = (100, 255, 100)  # Greenish color for add_touching mode
+
+            # Create overlay with the smoothed mask
+            overlay = np.zeros_like(display_img)
+            overlay[smoothed_mask == 1] = exclusion_color
+
+            # Create anti-aliased border
+            edge_mask = cv2.Canny(smoothed_mask, 50, 150)
+            edge_mask = cv2.dilate(edge_mask, np.ones((2, 2), np.uint8), iterations=1)
+
+            border_overlay = np.zeros_like(display_img)
+            border_overlay[edge_mask > 0] = exclusion_color
+            border_overlay = cv2.GaussianBlur(border_overlay, (3, 3), 0.5)
+
+            # Combine overlays
+            display_img = cv2.addWeighted(display_img, 1.0, overlay, 0.4, 0)
+            display_img = cv2.addWeighted(display_img, 1.0, border_overlay, 0.3, 0)
 
         h, w = display_img.shape[:2]
         can_w = self.canvas.winfo_width()
@@ -824,11 +1247,12 @@ class SAM2AegisubApp:
 
         if ann:
             for i, (px, py) in enumerate(ann['points']):
-                cx = (px * self.scale_factor) + self.offset_x
-                cy = (py * self.scale_factor) + self.offset_y
+                cx = (px * total_scale) + self.offset_x
+                cy = (py * total_scale) + self.offset_y
                 color = "#00ff00" if ann['labels'][i] == 1 else "#ff0000"
                 r = 5
                 self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, fill=color, outline="white", width=2)
+
 
     # --- EXPORT LOGIC ---
 
@@ -888,7 +1312,9 @@ class SAM2AegisubApp:
         if len(frames_with_masks) == 1:
             # Single frame - use original behavior
             ann = self.annotations[frames_with_masks[0]]
-            clip_str = self._get_contours_string(ann['mask'])
+            # Apply exclusion zones if they exist
+            mask = self.apply_exclusion_zones(ann['mask'], frames_with_masks[0])
+            clip_str = self._get_contours_string(mask)
             if clip_str:
                 clip_command = self.clip_type.get()
                 final_text = f"\\{clip_command}({clip_str})"
@@ -902,33 +1328,30 @@ class SAM2AegisubApp:
                 self.status_var.set("Mask too small or invalid.")
             return
 
-        # Multiple frames - combine all masks into one
-        annotations_to_use = self.annotations
+        # Multiple frames - create separate clip commands for each frame
+        clip_commands = []
+        clip_command_type = self.clip_type.get()
 
-        combined_mask = None
-        for frame_idx in frames_with_masks:
-            mask = annotations_to_use[frame_idx]['mask']
-            if combined_mask is None:
-                combined_mask = mask.copy()
-            else:
-                # Union of all masks (logical OR)
-                combined_mask = cv2.bitwise_or(combined_mask, mask)
+        for frame_idx in sorted(frames_with_masks):
+            mask = self.annotations[frame_idx]['mask']
+            # Apply exclusion zones for this frame
+            mask = self.apply_exclusion_zones(mask, frame_idx)
+            clip_str = self._get_contours_string(mask)
 
-        if combined_mask is not None:
-            clip_str = self._get_contours_string(combined_mask)
             if clip_str:
-                clip_command = self.clip_type.get()
-                final_text = f"\\{clip_command}({clip_str})"
-                self.root.clipboard_clear()
-                self.root.clipboard_append(final_text)
-                self.root.update()
-                mode = "Curves" if self.use_curves.get() else "Poly"
-                accuracy = "High Accuracy" if self.high_accuracy_mode.get() else f"ε={self.epsilon_val:.3f}"
-                self.status_var.set(f"Copied combined {mode} \\{clip_command} ({len(frames_with_masks)} frames, {accuracy}) to clipboard!")
-            else:
-                self.status_var.set("Combined mask too small or invalid.")
+                clip_commands.append(f"\\{clip_command_type}({clip_str})")
+
+        if clip_commands:
+            # Join all clip commands with newlines
+            final_text = "\n".join(clip_commands)
+            self.root.clipboard_clear()
+            self.root.clipboard_append(final_text)
+            self.root.update()
+            mode = "Curves" if self.use_curves.get() else "Poly"
+            accuracy = "High Accuracy" if self.high_accuracy_mode.get() else f"ε={self.epsilon_val:.3f}"
+            self.status_var.set(f"Copied {len(clip_commands)} separate {mode} \\{clip_command_type} commands ({accuracy}) to clipboard!")
         else:
-            self.status_var.set("Failed to combine masks.")
+            self.status_var.set("No valid masks found to copy.")
 
     def export_ass(self):
         if not self.annotations: return
