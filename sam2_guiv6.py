@@ -84,6 +84,10 @@ class SAM2AegisubApp:
         self._setup_ui()
         self._bind_shortcuts()
         
+        # Update device list after UI is set up
+        if HAS_SAM2:
+            self._update_device_list()
+        
         if not HAS_SAM2:
             messagebox.showerror("Missing Library", "The official 'sam2' library is missing.\n\npip install git+https://github.com/facebookresearch/sam2.git")
         
@@ -113,6 +117,18 @@ class SAM2AegisubApp:
         self.cb_models = ttk.Combobox(lbl_model, textvariable=self.model_var, state="readonly")
         self.cb_models['values'] = list(self.MODEL_OPTIONS.keys())
         self.cb_models.pack(fill=tk.X, padx=5, pady=2)
+
+        # Device selector
+        device_frame = ttk.Frame(lbl_model)
+        device_frame.pack(fill=tk.X, padx=5, pady=2)
+        ttk.Label(device_frame, text="Device:").pack(side=tk.LEFT)
+        self.device_var = tk.StringVar(value="auto")
+        self.cb_device = ttk.Combobox(device_frame, textvariable=self.device_var, state="readonly", width=15)
+        self._update_device_list()
+        self.cb_device.pack(side=tk.LEFT, padx=5)
+        
+        # GPU help button
+        ttk.Button(device_frame, text="?", command=self.show_gpu_help, width=3).pack(side=tk.LEFT, padx=2)
         
         ttk.Button(lbl_model, text="Load / Reload Model", command=self.start_load_model).pack(fill=tk.X, padx=5, pady=5)
 
@@ -423,6 +439,92 @@ class SAM2AegisubApp:
         self.status_var.set("Loading Model... Please wait.")
         threading.Thread(target=self._load_model_thread, daemon=True).start()
 
+    def _update_device_list(self):
+        """Update the device combobox with available devices."""
+        devices = ["auto"]
+        
+        try:
+            # Check for CUDA/ROCm (both use torch.cuda.is_available())
+            if torch.cuda.is_available():
+                # Detect if it's ROCm (AMD) or CUDA (Nvidia)
+                is_rocm = False
+                try:
+                    if hasattr(torch.version, 'hip') and torch.version.hip is not None:
+                        is_rocm = True
+                except:
+                    pass
+                
+                device_count = torch.cuda.device_count()
+                for i in range(device_count):
+                    try:
+                        device_name = torch.cuda.get_device_name(i)
+                        if is_rocm:
+                            devices.append(f"ROCm:{i} ({device_name})")
+                        else:
+                            devices.append(f"CUDA:{i} ({device_name})")
+                    except:
+                        if is_rocm:
+                            devices.append(f"ROCm:{i} (AMD GPU)")
+                        else:
+                            devices.append(f"CUDA:{i} (Nvidia GPU)")
+        except Exception as e:
+            print(f"Error detecting GPUs: {e}")
+        
+        # Always add CPU option
+        devices.append("CPU")
+        
+        self.cb_device['values'] = devices
+        if self.device_var.get() not in devices:
+            self.device_var.set("auto")
+
+    def show_gpu_help(self):
+        """Show help dialog for GPU installation."""
+        help_text = """GPU Support Information
+
+NVIDIA GPUs (CUDA):
+- Install PyTorch with CUDA support:
+  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+
+AMD GPUs (ROCm):
+- Install PyTorch with ROCm support:
+  pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm5.7
+
+Current Status:
+- CUDA Available: {cuda_available}
+- Device Count: {device_count}
+- PyTorch Version: {torch_version}
+- ROCm Detected: {rocm_detected}
+
+Note: After installing PyTorch with GPU support, restart this application.""".format(
+            cuda_available=torch.cuda.is_available(),
+            device_count=torch.cuda.device_count() if torch.cuda.is_available() else 0,
+            torch_version=torch.__version__,
+            rocm_detected=hasattr(torch.version, 'hip') and torch.version.hip is not None
+        )
+        
+        messagebox.showinfo("GPU Installation Help", help_text)
+
+    def _get_device(self):
+        """Get the selected device string."""
+        device_selection = self.device_var.get()
+        
+        if device_selection == "auto":
+            # Auto-detect: prefer GPU if available
+            if torch.cuda.is_available():
+                return "cuda"
+            else:
+                return "cpu"
+        elif device_selection == "CPU":
+            return "cpu"
+        elif device_selection.startswith("CUDA:") or device_selection.startswith("ROCm:"):
+            # Extract device index
+            device_idx = int(device_selection.split(":")[1].split(" ")[0])
+            # Set the CUDA device
+            torch.cuda.set_device(device_idx)
+            return "cuda"
+        else:
+            return "cpu"
+
     def _load_model_thread(self):
         try:
             selection = self.model_var.get()
@@ -433,14 +535,24 @@ class SAM2AegisubApp:
                 messagebox.showerror("File Missing", f"Could not find checkpoint:\n{checkpoint_path}\n\nPlease download it from SAM2 repo.")
                 return
 
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            print(f"Loading {selection} on {device}...")
+            device = self._get_device()
+            device_name = self.device_var.get()
+            print(f"Loading {selection} on {device} ({device_name})...")
             
             if device == "cuda":
-                torch.autocast(device_type="cuda", dtype=torch.bfloat16).__enter__()
-                if torch.cuda.get_device_properties(0).major >= 8:
-                    torch.backends.cuda.matmul.allow_tf32 = True
-                    torch.backends.cudnn.allow_tf32 = True
+                try:
+                    torch.autocast(device_type="cuda", dtype=torch.bfloat16).__enter__()
+                    # Only enable TF32 for CUDA (Nvidia), not ROCm
+                    if hasattr(torch.version, 'hip') and torch.version.hip is not None:
+                        # ROCm - don't enable TF32
+                        pass
+                    else:
+                        # CUDA - enable TF32 if supported
+                        if torch.cuda.get_device_properties(0).major >= 8:
+                            torch.backends.cuda.matmul.allow_tf32 = True
+                            torch.backends.cudnn.allow_tf32 = True
+                except Exception as e:
+                    print(f"Warning: Could not enable GPU optimizations: {e}")
 
             # Reload predictor
             self.predictor = build_sam2_video_predictor(config_name, checkpoint_path, device=device)
@@ -449,9 +561,9 @@ class SAM2AegisubApp:
             # Re-init state if video is already loaded
             if self.temp_dir and len(self.frame_paths) > 0:
                 self.inference_state = self.predictor.init_state(video_path=self.temp_dir)
-                self.status_var.set(f"Model Loaded ({selection}). Video Ready.")
+                self.status_var.set(f"Model Loaded ({selection}) on {device_name}.")
             else:
-                self.status_var.set(f"Model Loaded ({selection}). Waiting for media.")
+                self.status_var.set(f"Model Loaded ({selection}) on {device_name}. Waiting for media.")
                 
         except Exception as e:
             self.status_var.set("Error loading model.")
@@ -910,7 +1022,7 @@ class SAM2AegisubApp:
         return mask
 
     def import_clip_mask(self):
-        """
+        r"""
         Asks user for a \clip string, converts to mask, and feeds to SAM2.
         """
         if not self.inference_state or self.raw_image is None:
