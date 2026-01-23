@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import torch
 import re
+import contextlib
 
 # --- TRY IMPORTING OFFICIAL SAM2 ---
 try:
@@ -445,15 +446,17 @@ class SAM2AegisubApp:
         
         try:
             # Check for CUDA/ROCm (both use torch.cuda.is_available())
-            if torch.cuda.is_available():
-                # Detect if it's ROCm (AMD) or CUDA (Nvidia)
-                is_rocm = False
-                try:
-                    if hasattr(torch.version, 'hip') and torch.version.hip is not None:
-                        is_rocm = True
-                except:
-                    pass
-                
+            cuda_available = torch.cuda.is_available()
+            
+            # Detect if it's ROCm (AMD) or CUDA (Nvidia)
+            is_rocm = False
+            try:
+                if hasattr(torch.version, 'hip') and torch.version.hip is not None:
+                    is_rocm = True
+            except:
+                pass
+            
+            if cuda_available:
                 device_count = torch.cuda.device_count()
                 for i in range(device_count):
                     try:
@@ -467,6 +470,15 @@ class SAM2AegisubApp:
                             devices.append(f"ROCm:{i} (AMD GPU)")
                         else:
                             devices.append(f"CUDA:{i} (Nvidia GPU)")
+            
+            # Check for DirectML (Fallback for AMD on Windows)
+            try:
+                import torch_directml
+                dml_device = torch_directml.device()
+                devices.append("DirectML (AMD/Intel/Nvidia)")
+            except ImportError:
+                pass
+
         except Exception as e:
             print(f"Error detecting GPUs: {e}")
         
@@ -479,33 +491,42 @@ class SAM2AegisubApp:
 
     def show_gpu_help(self):
         """Show help dialog for GPU installation."""
-        help_text = """GPU Support Information
+        is_rocm = hasattr(torch.version, 'hip') and torch.version.hip is not None
+        
+        help_text = f"""GPU Support Information
 
 NVIDIA GPUs (CUDA):
 - Install PyTorch with CUDA support:
   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 
-AMD GPUs (ROCm):
-- Install PyTorch with ROCm support:
-  pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm5.7
+AMD GPUs (ROCm/DirectML):
+1. ROCm (Native Performance - Linux/WSL preferred):
+   - pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm5.7
+   - Note: ROCm support on Windows is limited.
 
-Current Status:
-- CUDA Available: {cuda_available}
-- Device Count: {device_count}
-- PyTorch Version: {torch_version}
-- ROCm Detected: {rocm_detected}
+2. DirectML (Better compatibility for AMD on Windows):
+   - pip install torch-directml
+   - This works on almost all AMD/Intel/Nvidia GPUs on Windows.
 
-Note: After installing PyTorch with GPU support, restart this application.""".format(
-            cuda_available=torch.cuda.is_available(),
-            device_count=torch.cuda.device_count() if torch.cuda.is_available() else 0,
-            torch_version=torch.__version__,
-            rocm_detected=hasattr(torch.version, 'hip') and torch.version.hip is not None
-        )
+Current Environment Status:
+- PyTorch Version: {torch.__version__}
+- CUDA/ROCm Available: {torch.cuda.is_available()}
+- Device Count: {torch.cuda.device_count() if torch.cuda.is_available() else 0}
+- ROCm Build Detected: {is_rocm}
+"""
+        # Check for DirectML
+        try:
+            import torch_directml
+            help_text += "- torch-directml: INSTALLED\n"
+        except ImportError:
+            help_text += "- torch-directml: NOT FOUND\n"
+
+        help_text += "\nNote: After installing requirements, restart this application."
         
         messagebox.showinfo("GPU Installation Help", help_text)
 
     def _get_device(self):
-        """Get the selected device string."""
+        """Get the selected device string or object."""
         device_selection = self.device_var.get()
         
         if device_selection == "auto":
@@ -513,9 +534,19 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
             if torch.cuda.is_available():
                 return "cuda"
             else:
-                return "cpu"
+                try:
+                    import torch_directml
+                    return torch_directml.device()
+                except ImportError:
+                    return "cpu"
         elif device_selection == "CPU":
             return "cpu"
+        elif device_selection.startswith("DirectML"):
+            try:
+                import torch_directml
+                return torch_directml.device()
+            except ImportError:
+                return "cpu"
         elif device_selection.startswith("CUDA:") or device_selection.startswith("ROCm:"):
             # Extract device index
             device_idx = int(device_selection.split(":")[1].split(" ")[0])
@@ -539,7 +570,113 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
             device_name = self.device_var.get()
             print(f"Loading {selection} on {device} ({device_name})...")
             
-            if device == "cuda":
+            # --- DIRECTML CRITICAL FIXES ---
+            # 1. DirectML does not support torch.inference_mode (causes version_counter error)
+            # 2. DirectML sometimes fails at torch.cat with "The parameter is incorrect"
+            # 3. DirectML fails with autocast (bfloat16) on many AMD drivers
+            # 4. SAM2 uses BFloat16 in many places which DML doesn't support
+            is_dml = "privateuseone" in str(device).lower()
+            if is_dml:
+                print("DirectML detected: Applying aggressive stability monkeypatches...")
+                
+                # Patch inference_mode
+                torch.inference_mode = torch.no_grad
+                
+                # Patch all forms of autocast to be a no-op
+                def disabled_autocast(*args, **kwargs):
+                    @contextlib.contextmanager
+                    def dummy_ctx(): yield None
+                    return dummy_ctx()
+                
+                torch.autocast = disabled_autocast
+                if hasattr(torch, "amp"): torch.amp.autocast = disabled_autocast
+                if hasattr(torch.cuda, "amp"): torch.cuda.amp.autocast = disabled_autocast
+                if hasattr(torch.cpu, "amp"): torch.cpu.amp.autocast = disabled_autocast
+                
+                # Patch torch.cat with CPU fallback for "Parameter is incorrect" OR complex
+                _orig_cat = torch.cat
+                def dml_safe_cat(tensors, dim=0, out=None):
+                    is_complex = any(t.dtype in [torch.complex64, torch.complex128] for t in tensors)
+                    if is_complex:
+                         # No print here to avoid flooding, complex cat is expected to be CPU-only for now
+                         orig_device = tensors[0].device
+                         cpu_tensors = [t.cpu() for t in tensors]
+                         res = _orig_cat(cpu_tensors, dim=dim)
+                         return res.to(orig_device)
+                    try:
+                        return _orig_cat(tensors, dim=dim, out=out)
+                    except RuntimeError as e:
+                        if "The parameter is incorrect" in str(e) or "ComplexFloat" in str(e):
+                            # Move to CPU for this specific operation
+                            orig_device = tensors[0].device
+                            cpu_tensors = [t.cpu() for t in tensors]
+                            res = _orig_cat(cpu_tensors, dim=dim, out=out.cpu() if out is not None else None)
+                            return res.to(orig_device)
+                        raise e
+                torch.cat = dml_safe_cat
+
+                # Patch torch.polar (Complex creation)
+                _orig_polar = torch.polar
+                def dml_safe_polar(abs, angle, out=None):
+                    if "privateuseone" in str(abs.device).lower():
+                        res = _orig_polar(abs.cpu(), angle.cpu())
+                        return res # Keep on CPU
+                    return _orig_polar(abs, angle, out=out)
+                torch.polar = dml_safe_polar
+
+                # Patch torch.view_as_complex
+                _orig_view_as_complex = torch.view_as_complex
+                def dml_safe_view_as_complex(tensor):
+                    if "privateuseone" in str(tensor.device).lower():
+                        return _orig_view_as_complex(tensor.cpu())
+                    return _orig_view_as_complex(tensor)
+                torch.view_as_complex = dml_safe_view_as_complex
+
+                # Aggressive BFloat16 redirection & Complex CPU fallback
+                _orig_to = torch.Tensor.to
+                def safe_to(self, *args, **kwargs):
+                    # Redirect BFloat16 -> Float32
+                    if "dtype" in kwargs and kwargs["dtype"] == torch.bfloat16:
+                        kwargs["dtype"] = torch.float32
+                    if len(args) > 0 and args[0] == torch.bfloat16:
+                        args = (torch.float32,) + args[1:]
+                    
+                    # If tensor is complex, or requested complex, ensure it stays/moves to CPU
+                    self_is_complex = self.dtype in [torch.complex64, torch.complex128]
+                    req_is_complex = ("dtype" in kwargs and kwargs["dtype"] in [torch.complex64, torch.complex128]) or \
+                                     (len(args) > 0 and args[0] in [torch.complex64, torch.complex128])
+                    
+                    if self_is_complex or req_is_complex:
+                        if "device" in kwargs: kwargs["device"] = "cpu"
+                        if len(args) > 0 and not isinstance(args[0], torch.dtype):
+                            args = ("cpu",) + args[1:]
+                        return _orig_to(self, *args, **kwargs)
+                        
+                    return _orig_to(self, *args, **kwargs)
+                torch.Tensor.to = safe_to
+
+                # Intercept tensor factory methods
+                def patch_factory(name):
+                    orig = getattr(torch, name)
+                    def safe_factory(*args, **kwargs):
+                        # Redirect BFloat16 -> Float32
+                        if "dtype" in kwargs and kwargs["dtype"] == torch.bfloat16:
+                            kwargs["dtype"] = torch.float32
+                        
+                        # Redirect Complex -> CPU
+                        if "dtype" in kwargs and kwargs["dtype"] in [torch.complex64, torch.complex128]:
+                            kwargs["device"] = "cpu"
+                            
+                        return orig(*args, **kwargs)
+                    setattr(torch, name, safe_factory)
+                
+                for factory in ["empty", "zeros", "ones", "full", "randn", "rand", "arange", "tensor", "as_tensor"]:
+                    if hasattr(torch, factory): patch_factory(factory)
+
+                print("Monkeypatches applied (inference_mode, autocast, torch.cat, bfloat16 redirection, complex fallback).")
+            # ----------------------------
+            
+            if str(device).startswith("cuda"):
                 try:
                     torch.autocast(device_type="cuda", dtype=torch.bfloat16).__enter__()
                     # Only enable TF32 for CUDA (Nvidia), not ROCm
@@ -553,9 +690,20 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
                             torch.backends.cudnn.allow_tf32 = True
                 except Exception as e:
                     print(f"Warning: Could not enable GPU optimizations: {e}")
+            elif "privateuseone" in str(device).lower(): # DirectML
+                 print("DirectML detected, using Float32 for stability.")
+                 # DirectML typically works best with float32 for SAM2 unless specifically handled
 
             # Reload predictor
             self.predictor = build_sam2_video_predictor(config_name, checkpoint_path, device=device)
+            
+            # --- DIRECTML STABILITY ---
+            # Cast predictor to float32 for DirectML to avoid "The parameter is incorrect" and slowness
+            if is_dml:
+                print("DirectML detected: Casting predictor to Float32")
+                self.predictor.to(torch.float32)
+            # ---------------------------
+
             self.is_model_loaded = True
             
             # Re-init state if video is already loaded
