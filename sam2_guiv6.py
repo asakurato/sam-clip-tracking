@@ -47,7 +47,7 @@ class SAM2AegisubApp:
         self.frame_paths = []
         self.total_frames = 0
         self.current_frame_idx = 0
-        self.fps = 24.0
+        self.fps_var = tk.DoubleVar(value=24.0)
         self.raw_image = None
         self.is_static_image = False
         
@@ -220,6 +220,12 @@ class SAM2AegisubApp:
         ttk.Label(clip_frame, text="Clip Type (for copy/export):").pack(side=tk.LEFT)
         ttk.Radiobutton(clip_frame, text="\\clip", variable=self.clip_type, value="clip").pack(side=tk.LEFT, padx=5)
         ttk.Radiobutton(clip_frame, text="\\iclip", variable=self.clip_type, value="iclip").pack(side=tk.LEFT, padx=5)
+        
+        # FPS Override
+        fps_frame = ttk.Frame(lbl_exp)
+        fps_frame.pack(anchor=tk.W, padx=5, pady=2)
+        ttk.Label(fps_frame, text="Video FPS:").pack(side=tk.LEFT)
+        ttk.Entry(fps_frame, textvariable=self.fps_var, width=8).pack(side=tk.LEFT, padx=5)
         
         ttk.Separator(lbl_exp, orient='horizontal').pack(fill='x', pady=5)
         ttk.Button(lbl_exp, text="Copy Clip (Whole Track)", command=self.copy_current_clip).pack(fill=tk.X, pady=2)
@@ -539,7 +545,7 @@ class SAM2AegisubApp:
                 return
             self.frame_paths = [out_path]
             self.total_frames = 1
-            self.fps = 1.0
+            self.fps_var.set(1.0)
             
             self.btn_back.state(["disabled"])
             self.btn_fwd.state(["disabled"])
@@ -554,7 +560,7 @@ class SAM2AegisubApp:
                 messagebox.showerror("Error", f"Could not open video file: {path}")
                 return
 
-            self.fps = cap.get(cv2.CAP_PROP_FPS)
+            self.fps_var.set(cap.get(cv2.CAP_PROP_FPS))
             total_est = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             self.total_frames = 0
 
@@ -910,7 +916,7 @@ class SAM2AegisubApp:
         return mask
 
     def import_clip_mask(self):
-        """
+        r"""
         Asks user for a \clip string, converts to mask, and feeds to SAM2.
         """
         if not self.inference_state or self.raw_image is None:
@@ -1383,8 +1389,16 @@ class SAM2AegisubApp:
             clip_str = self._get_contours_string(mask)
             if not clip_str: continue
             
-            s = self._fmt_time(f / self.fps)
-            e = self._fmt_time((f+1) / self.fps)
+            fps = self.fps_var.get()
+            s_val = f / fps
+            e_val = (f + 1) / fps
+            
+            s = self._fmt_time(s_val)
+            e = self._fmt_time(e_val)
+            
+            # Ensure at least 1 centisecond duration if rounding makes them equal
+            if s == e:
+                e = self._fmt_time(e_val + 0.01)
             
             clip_command = self.clip_type.get()
             lines.append(f"Dialogue: 0,{s},{e},Default,,0,0,0,,{{\\{clip_command}({clip_str})}}")
@@ -1403,7 +1417,19 @@ class SAM2AegisubApp:
         h = int(seconds // 3600)
         m = int((seconds % 3600) // 60)
         s = seconds % 60
-        cs = int((s - int(s)) * 100)
+        # Use round instead of int floor to prevent frame drift
+        cs = int(round((s - int(s)) * 100))
+        # Handle the case where rounding up results in 100 centiseconds
+        if cs == 100:
+            cs = 0
+            s += 1
+            # Recalculate if seconds rolled over to 60
+            if int(s) == 60:
+                s = 0
+                m += 1
+                if m == 60:
+                    m = 0
+                    h += 1
         return f"{h}:{m:02d}:{int(s):02d}.{cs:02d}"
 
 if __name__ == "__main__":
