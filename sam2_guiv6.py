@@ -9,12 +9,6 @@ import shutil
 import tempfile
 import torch
 import re
-<<<<<<< HEAD
-
-
-
-=======
->>>>>>> parent of 94d5bb5 (added AMD GPU support for faster tracking)
 
 # --- TRY IMPORTING OFFICIAL SAM2 ---
 try:
@@ -70,8 +64,6 @@ class SAM2AegisubApp:
         self.use_curves = tk.BooleanVar(value=False)
         self.high_accuracy_mode = tk.BooleanVar(value=False)
         self.clip_type = tk.StringVar(value="clip")  # "clip" or "iclip"
-        self.effective_scale_x = 1.0
-        self.effective_scale_y = 1.0
 
         # Exclusion zones settings
         self.exclusion_mode = tk.BooleanVar(value=False)  # Whether we're in exclusion mode
@@ -91,8 +83,6 @@ class SAM2AegisubApp:
 
         self._setup_ui()
         self._bind_shortcuts()
-        
-
         
         if not HAS_SAM2:
             messagebox.showerror("Missing Library", "The official 'sam2' library is missing.\n\npip install git+https://github.com/facebookresearch/sam2.git")
@@ -123,7 +113,7 @@ class SAM2AegisubApp:
         self.cb_models = ttk.Combobox(lbl_model, textvariable=self.model_var, state="readonly")
         self.cb_models['values'] = list(self.MODEL_OPTIONS.keys())
         self.cb_models.pack(fill=tk.X, padx=5, pady=2)
-
+        
         ttk.Button(lbl_model, text="Load / Reload Model", command=self.start_load_model).pack(fill=tk.X, padx=5, pady=5)
 
         # 1. Media
@@ -433,110 +423,8 @@ class SAM2AegisubApp:
         self.status_var.set("Loading Model... Please wait.")
         threading.Thread(target=self._load_model_thread, daemon=True).start()
 
-<<<<<<< HEAD
-
-=======
-    def _update_device_list(self):
-        """Update the device combobox with available devices."""
-        devices = ["auto"]
-        
-        try:
-            # Check for CUDA/ROCm (both use torch.cuda.is_available())
-            if torch.cuda.is_available():
-                # Detect if it's ROCm (AMD) or CUDA (Nvidia)
-                is_rocm = False
-                try:
-                    if hasattr(torch.version, 'hip') and torch.version.hip is not None:
-                        is_rocm = True
-                except:
-                    pass
-                
-                device_count = torch.cuda.device_count()
-                for i in range(device_count):
-                    try:
-                        device_name = torch.cuda.get_device_name(i)
-                        if is_rocm:
-                            devices.append(f"ROCm:{i} ({device_name})")
-                        else:
-                            devices.append(f"CUDA:{i} ({device_name})")
-                    except:
-                        if is_rocm:
-                            devices.append(f"ROCm:{i} (AMD GPU)")
-                        else:
-                            devices.append(f"CUDA:{i} (Nvidia GPU)")
-        except Exception as e:
-            print(f"Error detecting GPUs: {e}")
-        
-        # Always add CPU option
-        devices.append("CPU")
-        
-        self.cb_device['values'] = devices
-        if self.device_var.get() not in devices:
-            self.device_var.set("auto")
-
-    def show_gpu_help(self):
-        """Show help dialog for GPU installation."""
-        help_text = """GPU Support Information
-
-NVIDIA GPUs (CUDA):
-- Install PyTorch with CUDA support:
-  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-
-AMD GPUs (ROCm):
-- Install PyTorch with ROCm support:
-  pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm5.7
-
-Current Status:
-- CUDA Available: {cuda_available}
-- Device Count: {device_count}
-- PyTorch Version: {torch_version}
-- ROCm Detected: {rocm_detected}
-
-Note: After installing PyTorch with GPU support, restart this application.""".format(
-            cuda_available=torch.cuda.is_available(),
-            device_count=torch.cuda.device_count() if torch.cuda.is_available() else 0,
-            torch_version=torch.__version__,
-            rocm_detected=hasattr(torch.version, 'hip') and torch.version.hip is not None
-        )
-        
-        messagebox.showinfo("GPU Installation Help", help_text)
-
-    def _get_device(self):
-        """Get the selected device string."""
-        device_selection = self.device_var.get()
-        
-        if device_selection == "auto":
-            # Auto-detect: prefer GPU if available
-            if torch.cuda.is_available():
-                return "cuda"
-            else:
-                return "cpu"
-        elif device_selection == "CPU":
-            return "cpu"
-        elif device_selection.startswith("CUDA:") or device_selection.startswith("ROCm:"):
-            # Extract device index
-            device_idx = int(device_selection.split(":")[1].split(" ")[0])
-            # Set the CUDA device
-            torch.cuda.set_device(device_idx)
-            return "cuda"
-        else:
-            return "cpu"
->>>>>>> parent of 94d5bb5 (added AMD GPU support for faster tracking)
-
     def _load_model_thread(self):
-        selection = self.model_var.get()
-        config_name, checkpoint_path = self.MODEL_OPTIONS[selection]
-        
-        if not os.path.exists(checkpoint_path):
-            self.status_var.set(f"Missing {checkpoint_path}!")
-            messagebox.showerror("File Missing", f"Could not find checkpoint:\n{checkpoint_path}")
-            return
-
         try:
-<<<<<<< HEAD
-            print(f"Loading {selection} on CPU...")
-            device = torch.device("cpu")
-=======
             selection = self.model_var.get()
             config_name, checkpoint_path = self.MODEL_OPTIONS[selection]
             
@@ -545,40 +433,30 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
                 messagebox.showerror("File Missing", f"Could not find checkpoint:\n{checkpoint_path}\n\nPlease download it from SAM2 repo.")
                 return
 
-            device = self._get_device()
-            device_name = self.device_var.get()
-            print(f"Loading {selection} on {device} ({device_name})...")
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            print(f"Loading {selection} on {device}...")
             
             if device == "cuda":
-                try:
-                    torch.autocast(device_type="cuda", dtype=torch.bfloat16).__enter__()
-                    # Only enable TF32 for CUDA (Nvidia), not ROCm
-                    if hasattr(torch.version, 'hip') and torch.version.hip is not None:
-                        # ROCm - don't enable TF32
-                        pass
-                    else:
-                        # CUDA - enable TF32 if supported
-                        if torch.cuda.get_device_properties(0).major >= 8:
-                            torch.backends.cuda.matmul.allow_tf32 = True
-                            torch.backends.cudnn.allow_tf32 = True
-                except Exception as e:
-                    print(f"Warning: Could not enable GPU optimizations: {e}")
+                torch.autocast(device_type="cuda", dtype=torch.bfloat16).__enter__()
+                if torch.cuda.get_device_properties(0).major >= 8:
+                    torch.backends.cuda.matmul.allow_tf32 = True
+                    torch.backends.cudnn.allow_tf32 = True
 
             # Reload predictor
->>>>>>> parent of 94d5bb5 (added AMD GPU support for faster tracking)
             self.predictor = build_sam2_video_predictor(config_name, checkpoint_path, device=device)
             self.is_model_loaded = True
             
+            # Re-init state if video is already loaded
             if self.temp_dir and len(self.frame_paths) > 0:
                 self.inference_state = self.predictor.init_state(video_path=self.temp_dir)
-                self.status_var.set(f"Model Loaded ({selection}) on CPU.")
+                self.status_var.set(f"Model Loaded ({selection}). Video Ready.")
             else:
-                self.status_var.set(f"Model Loaded ({selection}) on CPU. Waiting for media.")
+                self.status_var.set(f"Model Loaded ({selection}). Waiting for media.")
                 
         except Exception as e:
             self.status_var.set("Error loading model.")
-            print(f"Error loading model: {e}")
-            self.root.after(0, lambda: messagebox.showerror("Error", f"Failed to load SAM2.\n{e}"))
+            print(e)
+            messagebox.showerror("Error", f"Failed to load SAM2.\n{e}")
 
     # --- MEDIA HANDLING ---
 
@@ -777,8 +655,9 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
         cy_canvas = event.y
         x_no_offset = cx_canvas - self.offset_x
         y_no_offset = cy_canvas - self.offset_y
-        ix = (x_no_offset / self.effective_scale_x) + 0.5
-        iy = (y_no_offset / self.effective_scale_y) + 0.5
+        total_scale = self.scale_factor * self.zoom_factor
+        ix = int(x_no_offset / total_scale)
+        iy = int(y_no_offset / total_scale)
 
         ih, iw = self.raw_image.shape[:2]
 
@@ -799,15 +678,8 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
 
                 if 2 in out_obj_ids:
                     idx = out_obj_ids.index(2)
-                    mask_logits = out_mask_logits[idx]
-                    # Up-scale if model returns low-res mask
-                    mask = (mask_logits > 0.0).cpu().numpy().squeeze()
-                    mask = mask.astype(np.uint8)
-                    if mask.shape[0] != ih or mask.shape[1] != iw:
-                        mask = cv2.resize(mask, (iw, ih), interpolation=cv2.INTER_NEAREST)
-                    ann['mask'] = mask
-                else:
-                    pass
+                    mask = (out_mask_logits[idx] > 0.0).cpu().numpy().squeeze()
+                    ann['mask'] = mask.astype(np.uint8)
 
                 self.status_var.set("Added exclusion zone point")
             else:
@@ -826,19 +698,11 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
 
                 if 1 in out_obj_ids:
                     idx = out_obj_ids.index(1)
-                    mask_logits = out_mask_logits[idx]
-                    
-                    mask = (mask_logits > 0.0).cpu().numpy().squeeze()
+                    mask = (out_mask_logits[idx] > 0.0).cpu().numpy().squeeze()
                     mask = mask.astype(np.uint8)
-                    
-                    if mask.shape[0] != ih or mask.shape[1] != iw:
-                        mask = cv2.resize(mask, (iw, ih), interpolation=cv2.INTER_NEAREST)
-
                     # Apply exclusion zones if they exist
                     mask = self.apply_exclusion_zones(mask, self.current_frame_idx)
                     ann['mask'] = mask
-                else:
-                    pass
 
             self.render_canvas()
 
@@ -1046,7 +910,7 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
         return mask
 
     def import_clip_mask(self):
-        r"""
+        """
         Asks user for a \clip string, converts to mask, and feeds to SAM2.
         """
         if not self.inference_state or self.raw_image is None:
@@ -1182,17 +1046,15 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
                 ):
                     if not self.is_tracking: break
                     sam2_tracked_frames.add(out_frame_idx)
-                    mask = None
                     if 1 in out_obj_ids:
                         idx = out_obj_ids.index(1)
                         mask_logit = out_mask_logits[idx]
                         mask = (mask_logit > 0.0).cpu().numpy().squeeze().astype(np.uint8)
 
-                    if mask is not None:
-                        # Apply exclusion zones to the tracked result
-                        mask = self.apply_exclusion_zones(mask, out_frame_idx)
-                        ann = self._get_annotation(out_frame_idx)
-                        ann['mask'] = mask
+                    # Apply exclusion zones to the tracked result
+                    mask = self.apply_exclusion_zones(mask, out_frame_idx)
+                    ann = self._get_annotation(out_frame_idx)
+                    ann['mask'] = mask
 
                     if out_frame_idx % 2 == 0 or out_frame_idx == start_idx:
                          self.root.after(1, lambda f=out_frame_idx: self.seek_to(f))
@@ -1226,11 +1088,10 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
                         # Apply exclusion zones to the copied mask for this frame
                         modified_mask = self.apply_exclusion_zones(last_tracked_mask, frame_idx)
                         ann['mask'] = modified_mask.copy()
+                        print(f"Filled frame {frame_idx} with mask from frame {max_tracked_frame}")
 
-
-                        # Update UI occasionally during manual filling
-                        if frame_idx % 3 == 0:
-                            self.root.after(1, lambda f=frame_idx: self.seek_to(f))
+                if frame_idx % 3 == 0:  # Update UI less frequently for manual frames
+                    self.root.after(1, lambda f=frame_idx: self.seek_to(f))
 
             self.is_tracking = False
             self.root.after(1, lambda: self.status_var.set("Tracking Finished."))
@@ -1247,40 +1108,108 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
 
         # Draw main segmentation mask
         if ann and ann['mask'] is not None:
-            mask = ann['mask'].astype(np.uint8)
+            mask = ann['mask']
 
-            # Create overlay - NO MORPHOLOGY to avoid artificial shifts
+            # Enhanced edge-aware smoothing and refinement
+            # First, detect edges in the original image to guide mask refinement
+            if hasattr(self, 'raw_image') and self.raw_image is not None:
+                # Convert to grayscale for edge detection
+                gray = cv2.cvtColor(self.raw_image, cv2.COLOR_RGB2GRAY)
+
+                # Multi-scale edge detection for better edge finding
+                edges1 = cv2.Canny(gray, 50, 150)  # Standard edges
+                edges2 = cv2.Canny(gray, 30, 100)  # More sensitive edges
+                edges3 = cv2.Canny(gray, 100, 200)  # Less sensitive edges
+
+                # Combine edge detections
+                combined_edges = cv2.bitwise_or(cv2.bitwise_or(edges1, edges2), edges3)
+
+                # Dilate edges slightly to create edge regions
+                edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                edge_regions = cv2.dilate(combined_edges, edge_kernel, iterations=1)
+
+                # Refine mask using detected edges
+                # Expand mask slightly into edge regions where appropriate
+                mask_expanded = cv2.dilate(mask.astype(np.uint8), edge_kernel, iterations=1)
+
+                # Only keep expansions that align with detected edges
+                edge_guided_expansion = cv2.bitwise_and(mask_expanded, edge_regions)
+                refined_mask = cv2.bitwise_or(mask.astype(np.uint8), edge_guided_expansion)
+
+                # Clean up with morphological operations
+                refined_mask = cv2.morphologyEx(refined_mask, cv2.MORPH_CLOSE, edge_kernel, iterations=1)
+                mask = refined_mask
+
+            # Apply smoothing to the refined mask
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+            smoothed_mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, kernel, iterations=2)
+            smoothed_mask = cv2.GaussianBlur(smoothed_mask, (5, 5), 1.5)
+
+            # Create edge mask for anti-aliased border drawing
+            edge_mask = cv2.Canny(smoothed_mask, 50, 150)
+            edge_mask = cv2.dilate(edge_mask, np.ones((2, 2), np.uint8), iterations=1)
+
+            # Create overlay with the smoothed mask
             overlay = np.zeros_like(display_img)
-            overlay[mask > 0] = self.COLOR_MASK
+            overlay[smoothed_mask == 1] = self.COLOR_MASK
 
-            # Simple border
-            edge_mask = cv2.Canny(mask * 255, 50, 150)
-            overlay[edge_mask > 0] = (255, 255, 255)
+            # Add anti-aliased border effect
+            border_overlay = np.zeros_like(display_img)
+            border_overlay[edge_mask > 0] = self.COLOR_MASK
+            border_overlay = cv2.GaussianBlur(border_overlay, (3, 3), 0.5)
 
-            # Combine
-            display_img = cv2.addWeighted(display_img, 1.0, overlay, 0.5, 0)
+            # Combine overlays
+            display_img = cv2.addWeighted(display_img, 1.0, overlay, 0.4, 0)
+            display_img = cv2.addWeighted(display_img, 1.0, border_overlay, 0.3, 0)
 
 
         # Draw exclusion zones - always visible, color depends on mode
         if self.exclusion_zone['mask'] is not None:
-            mask = self.exclusion_zone['mask'].astype(np.uint8)
+            mask = self.exclusion_zone['mask']
+
+            # Apply same edge-aware refinement as main segments
+            if hasattr(self, 'raw_image') and self.raw_image is not None:
+                gray = cv2.cvtColor(self.raw_image, cv2.COLOR_RGB2GRAY)
+                edges1 = cv2.Canny(gray, 50, 150)
+                edges2 = cv2.Canny(gray, 30, 100)
+                edges3 = cv2.Canny(gray, 100, 200)
+                combined_edges = cv2.bitwise_or(cv2.bitwise_or(edges1, edges2), edges3)
+                edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                edge_regions = cv2.dilate(combined_edges, edge_kernel, iterations=1)
+
+                mask_expanded = cv2.dilate(mask.astype(np.uint8), edge_kernel, iterations=1)
+                edge_guided_expansion = cv2.bitwise_and(mask_expanded, edge_regions)
+                refined_mask = cv2.bitwise_or(mask.astype(np.uint8), edge_guided_expansion)
+                refined_mask = cv2.morphologyEx(refined_mask, cv2.MORPH_CLOSE, edge_kernel, iterations=1)
+                mask = refined_mask
+
+            # Apply smoothing to the refined mask
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+            smoothed_mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, kernel, iterations=2)
+            smoothed_mask = cv2.GaussianBlur(smoothed_mask, (5, 5), 1.5)
 
             mode = self.exclusion_zone_mode.get()
+
             if mode == "subtract":
-                exclusion_color = (255, 50, 50)  # Vigorous Red
+                exclusion_color = (255, 100, 100)  # Reddish color for subtract mode
             else:  # add_touching
-                exclusion_color = (50, 255, 50)  # Vigorous Green
+                exclusion_color = (100, 255, 100)  # Greenish color for add_touching mode
 
-            # Create overlay
+            # Create overlay with the smoothed mask
             overlay = np.zeros_like(display_img)
-            overlay[mask > 0] = exclusion_color
-            
-            # Simple border
-            edge_mask = cv2.Canny(mask * 255, 50, 150)
-            overlay[edge_mask > 0] = (255, 255, 255)
+            overlay[smoothed_mask == 1] = exclusion_color
 
-            # Combine
+            # Create anti-aliased border
+            edge_mask = cv2.Canny(smoothed_mask, 50, 150)
+            edge_mask = cv2.dilate(edge_mask, np.ones((2, 2), np.uint8), iterations=1)
+
+            border_overlay = np.zeros_like(display_img)
+            border_overlay[edge_mask > 0] = exclusion_color
+            border_overlay = cv2.GaussianBlur(border_overlay, (3, 3), 0.5)
+
+            # Combine overlays
             display_img = cv2.addWeighted(display_img, 1.0, overlay, 0.4, 0)
+            display_img = cv2.addWeighted(display_img, 1.0, border_overlay, 0.3, 0)
 
         h, w = display_img.shape[:2]
         can_w = self.canvas.winfo_width()
@@ -1295,24 +1224,22 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
 
         # Apply zoom factor
         total_scale = self.scale_factor * self.zoom_factor
-        new_w = max(1, int(w * total_scale))
-        new_h = max(1, int(h * total_scale))
-        
-        # Calculate effective scale (actual pixels per image pixel)
-        self.effective_scale_x = new_w / w
-        self.effective_scale_y = new_h / h
+        new_w = int(w * total_scale)
+        new_h = int(h * total_scale)
 
-        # Calculate centering offsets using FLOATS to prevent sub-pixel drift
-        center_offset_x = (can_w - new_w) / 2.0
-        center_offset_y = (can_h - new_h) / 2.0
+        # Calculate centering offsets
+        center_offset_x = (can_w - new_w) // 2
+        center_offset_y = (can_h - new_h) // 2
 
-        # Store float offsets for click logic precision
+        # Apply panning
         self.offset_x = center_offset_x + self.pan_x
         self.offset_y = center_offset_y + self.pan_y
 
         # Resize image with zoom
-        # Use bilinear for consistent sub-pixel alignment at all scales
-        interpolation = cv2.INTER_LINEAR
+        if self.zoom_factor > 1.0:
+            interpolation = cv2.INTER_CUBIC  # Better quality for zoom in
+        else:
+            interpolation = cv2.INTER_AREA   # Better quality for zoom out
 
         resized = cv2.resize(display_img, (new_w, new_h), interpolation=interpolation)
         self.tk_img = ImageTk.PhotoImage(Image.fromarray(resized))
@@ -1320,8 +1247,8 @@ Note: After installing PyTorch with GPU support, restart this application.""".fo
 
         if ann:
             for i, (px, py) in enumerate(ann['points']):
-                cx = (px * self.effective_scale_x) + self.offset_x
-                cy = (py * self.effective_scale_y) + self.offset_y
+                cx = (px * total_scale) + self.offset_x
+                cy = (py * total_scale) + self.offset_y
                 color = "#00ff00" if ann['labels'][i] == 1 else "#ff0000"
                 r = 5
                 self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, fill=color, outline="white", width=2)
